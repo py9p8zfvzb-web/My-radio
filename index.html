@@ -1,0 +1,36 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="My Radio">
+<title>My Radio</title><style>
+:root{color-scheme:light dark}body{font:17px system-ui;margin:0;padding:calc(env(safe-area-inset-top) + 20px) 20px 40px;background:#f2c14e;color:#1d2b36}
+h1{font-size:44px;margin:0 0 8px}#now{font-weight:700;min-height:3em;overflow-wrap:anywhere}
+button,label{display:inline-block;font:inherit;font-weight:700;border:0;border-radius:40px;padding:14px 20px;margin:4px;background:#1d2b36;color:#fff}
+audio{width:100%;margin:12px 0}li{padding:8px 0;overflow-wrap:anywhere}li span{display:inline-block;width:80%}li button{padding:4px 12px}
+@media(prefers-color-scheme:dark){body{background:#1d2b36;color:#f2c14e}button,label{background:#f2c14e;color:#1d2b36}}
+</style></head><body>
+<h1>My Radio</h1><p id="now">Add songs to start.</p><audio id="a" controls></audio>
+<div><button id="play">Play radio</button><button id="next">Next song</button><label>Add songs<input type="file" id="f" accept="audio/*,.mp3,.m4a,.wav" multiple hidden></label></div>
+<ul id="list"></ul><p id="msg"></p>
+<script>
+const $=i=>document.getElementById(i),a=$('a');let db,songs=[],queue=[],url;
+const open=indexedDB.open('radio',1);
+open.onupgradeneeded=()=>open.result.createObjectStore('s',{autoIncrement:true});
+open.onsuccess=()=>{db=open.result;load()};
+open.onerror=()=>$('msg').textContent='Could not open storage. Turn off Private Browsing and reopen.';
+const store=m=>db.transaction('s',m).objectStore('s');
+function load(){const out=[];store('readonly').openCursor().onsuccess=e=>{const c=e.target.result;
+if(c){out.push({key:c.key,...c.value});c.continue()}else{songs=out;queue=[];draw()}}}
+function draw(){$('list').replaceChildren(...songs.map(s=>{const li=document.createElement('li'),n=document.createElement('span'),x=document.createElement('button');
+n.textContent=s.name;n.onclick=()=>play(s);x.textContent='✕';x.ariaLabel='Remove '+s.name;
+x.onclick=()=>{store('readwrite').delete(s.key).onsuccess=load};li.append(n,x);return li}));
+if(songs.length&&!a.src)$('now').textContent=songs.length+' songs ready.'}
+function play(s){URL.revokeObjectURL(url);url=URL.createObjectURL(s.file);a.src=url;a.play();$('now').textContent=s.name;
+if('mediaSession'in navigator)navigator.mediaSession.metadata=new MediaMetadata({title:s.name,artist:'My Radio'})}
+function next(){if(!songs.length)return;if(!queue.length){queue=[...songs];for(let i=queue.length-1;i>0;i--){const j=Math.random()*(i+1)|0;[queue[i],queue[j]]=[queue[j],queue[i]]}}play(queue.pop())}
+$('play').onclick=()=>a.src?a.play():next();$('next').onclick=next;a.onended=next;
+if('mediaSession'in navigator)navigator.mediaSession.setActionHandler('nexttrack',next);
+$('f').onchange=e=>{const t=db.transaction('s','readwrite');for(const file of e.target.files)t.objectStore('s').add({name:file.name.replace(/\.\w+$/,''),file});
+t.oncomplete=load;t.onerror=t.onabort=()=>$('msg').textContent='Could not save. Free up space and try again.';e.target.value=''};
+navigator.storage?.persist?.();
+if('serviceWorker'in navigator){navigator.serviceWorker.register('sw.js').then(()=>navigator.serviceWorker.ready).then(()=>$('msg').textContent='App saved for offline use.').catch(()=>$('msg').textContent='Offline mode needs the app opened from its web link.')}
+</script></body></html>
