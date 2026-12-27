@@ -84,6 +84,66 @@ async function readMp3Tags(file){const b=new Uint8Array(await file.slice(0,26214
 async function addUploads(files){let done=0;for(const file of files){let meta={title:file.name.replace(/\.[^.]+$/,''),artist:'',genre:''};if(file.name.toLowerCase().endsWith('.mp3')){try{meta=await readMp3Tags(file)}catch{}}const parsed=meta.title.match(/^(.+?)\s[-–—]\s(.+)$/);if(parsed&&!meta.artist){meta.artist=parsed[1];meta.title=parsed[2]}const c=classify(meta.title,meta.artist,meta.genre);saveTrack({type:'file',name:meta.title||file.name,artist:meta.artist,genre:meta.genre,file,moods:c.moods,needsReview:c.needsReview});done++}say('Added '+done+' uploaded file(s). Tags were suggested from available filename/MP3 metadata; review uncertain songs.')}
 function prepareResume(){try{const s=JSON.parse(localStorage.getItem('myRadioSession')||'null');if(!s||!tracks.some(t=>t.key===s.key))return;resumeState=s;$('resume').textContent='↩ Resume: '+(tracks.find(t=>t.key===s.key)?.name||'last song');$('resume').classList.remove('hide')}catch{resumeState=null}}function saveSession(){if(!current)return;const now=Date.now();if(now-lastSessionSave<1800)return;lastSessionSave=now;let position=0;if(current.file&&(current.type==='file'||sourceFilter!=='online'))position=$('audio').currentTime||0;else if(ytPlayer&&ytPlayer.getCurrentTime){try{position=ytPlayer.getCurrentTime()||0}catch{}}const s={key:current.key,position,queueKeys:queue.map(t=>t.key),queuePos,sourceFilter,selected:[...selected],savedAt:now};try{localStorage.setItem('myRadioSession',JSON.stringify(s))}catch{}}function resumeLastSession(){const s=resumeState;if(!s)return;const t=tracks.find(x=>x.key===s.key);if(!t){$('resume').classList.add('hide');return}sourceFilter=s.sourceFilter||'both';selected=new Set(s.selected||[]);queue=(s.queueKeys||[]).map(k=>tracks.find(x=>x.key===k)).filter(Boolean);if(!queue.length)queue=[t];queuePos=Number.isInteger(s.queuePos)?s.queuePos:Math.max(0,queue.findIndex(x=>x.key===t.key));if(queuePos<0)queuePos=0;renderMoods();renderStations();renderLibrary();resumeState=null;$('resume').classList.add('hide');playTrack(t,Math.max(0,Number(s.position)||0));say('Resuming where you left off.')}function setMediaInfo(t){if(!('mediaSession'in navigator))return;try{navigator.mediaSession.metadata=new MediaMetadata({title:t.name||'My Radio',artist:t.artist||'My Radio',album:(t.file&&(t.type==='file'||sourceFilter!=='online'))?'Offline library':'YouTube'});navigator.mediaSession.playbackState='playing'}catch{}}function isLocalCurrent(){return !!(current&&(current.type==='file'||(current.file&&sourceFilter!=='online')))}function setMediaControls(){if(!('mediaSession'in navigator))return;const m=navigator.mediaSession;const handlers={play:()=>{if(isLocalCurrent())$('audio').play().catch(()=>{});else if(current&&ytPlayer)ytPlayer.playVideo();else nextTrack()},pause:()=>{if(isLocalCurrent())$('audio').pause();else if(ytPlayer)ytPlayer.pauseVideo()},previoustrack:()=>prevTrack(),nexttrack:()=>nextTrack()};for(const [action,handler] of Object.entries(handlers)){try{m.setActionHandler(action,handler)}catch{}}for(const action of ['seekbackward','seekforward']){try{m.setActionHandler(action,null)}catch{}}}function playTrack(t,startAt=0){if(!t)return;current=t;playing=true;previous.push(t.key);$('now').textContent=t.name;setMediaInfo(t);if(t.file&&(t.type==='file'||sourceFilter!=='online')){if(ytPlayer&&ytPlayer.pauseVideo){try{ytPlayer.pauseVideo()}catch{}}$('ytWrap').classList.add('hide');$('audio').classList.remove('hide');const a=$('audio');a.preload='auto';if(a.src)URL.revokeObjectURL(a.src);a.src=URL.createObjectURL(t.file);a.onloadedmetadata=()=>{if(startAt>0&&Number.isFinite(a.duration))a.currentTime=Math.min(startAt,Math.max(0,a.duration-1));a.play().then(()=>{playing=true;if('mediaSession'in navigator)navigator.mediaSession.playbackState='playing';saveSession()}).catch(()=>{playing=false;say('Tap Play once to allow audio playback.')})};a.load();say('Playing uploaded audio. Lock-screen controls are enabled where Safari supports them.')}else if(t.type==='youtube'){const id=t.youtubeId||idFromUrl(t.url);if(!id){say('This saved YouTube link is invalid.');return}$('audio').pause();$('audio').classList.add('hide');$('ytWrap').classList.remove('hide');if(!ytReady){window.pendingStart=Math.max(0,Number(startAt)||0);loadYouTube(id);say('Loading YouTube player.');return}if(ytPlayer&&ytPlayer.loadVideoById)ytPlayer.loadVideoById({videoId:id,startSeconds:Math.max(0,Number(startAt)||0)})}$('toggle').textContent='Ⅱ Pause'}
 function loadYouTube(id){window.pendingVideo=id;if(window.YT&&window.YT.Player){onYouTubeReady();return}if(!document.getElementById('yt-api')){const s=document.createElement('script');s.id='yt-api';s.src='https://www.youtube.com/iframe_api';document.head.append(s)}}window.onYouTubeIframeAPIReady=()=>onYouTubeReady();function onYouTubeReady(){if(ytReady)return;ytReady=true;ytPlayer=new YT.Player('ytPlayer',{width:'100%',height:'220',videoId:window.pendingVideo||'',playerVars:{playsinline:1,rel:0},events:{onReady:()=>{if(window.pendingVideo)ytPlayer.loadVideoById({videoId:window.pendingVideo,startSeconds:Math.max(0,Number(window.pendingStart)||0)})},onStateChange:e=>{if(current?.type!=='youtube'||isLocalCurrent()){if(e.data===1){try{ytPlayer.pauseVideo()}catch{}}return}if(e.data===0)nextTrack();if(e.data===1){playing=true;$('toggle').textContent='Ⅱ Pause';setMediaControls()}if(e.data===2){playing=false;$('toggle').textContent='▶ Play'}},onError:()=>say('This video cannot be played in the embedded player.')}})}
+function playlistQueueSay(message){
+ $('playlistQueueStatus').textContent=message;
+ const total=playlistConvertQueue.length,done=Math.min(playlistQueuePos,total);
+ $('playlistQueueProgress').value=total?Math.round(done/total*100):0;
+ $('pausePlaylistQueue').disabled=!playlistQueueRunning;
+ $('skipPlaylistQueue').disabled=!(playlistQueueRunning||playlistQueuePaused)||veviozSaving;
+ $('stopPlaylistQueue').disabled=!(playlistQueueRunning||playlistQueuePaused);
+ $('startPlaylistQueue').textContent=playlistQueuePaused?'Resume queue':'Start playlist queue';
+}
+function openPlaylistQueueCurrent(){
+ if(!playlistConvertQueue.length||playlistQueuePos>=playlistConvertQueue.length){
+  playlistQueueRunning=false;playlistQueuePaused=false;
+  playlistQueueSay('Queue complete. '+playlistConvertQueue.length+' song(s) processed; '+playlistQueueOfflineSkipped+' already-offline song(s) skipped.');
+  return;
+ }
+ const track=playlistConvertQueue[playlistQueuePos];
+ playlistQueueRunning=true;playlistQueuePaused=false;
+ playlistQueueSay('Song '+(playlistQueuePos+1)+' of '+playlistConvertQueue.length+': '+track.name+'. Press Download inside Vevioz. My Radio will upload it and advance automatically.');
+ openVeviozConverter(track);
+}
+function startPlaylistQueue(){
+ if(playlistQueuePaused&&playlistConvertQueue.length){
+  if(!$('queueAuthorized').checked){playlistQueueSay('Please confirm that you own or are authorised to download every song in this playlist.');return}
+  playlistQueuePaused=false;playlistQueueRunning=true;openPlaylistQueueCurrent();return;
+ }
+ const playlistId=$('queuePlaylist').value;
+ if(!playlistId){playlistQueueSay('Re-import a YouTube playlist first so My Radio can identify which songs belong to it.');return}
+ if(!$('queueAuthorized').checked){playlistQueueSay('Please confirm that you own or are authorised to download every song in this playlist.');return}
+ if(!dbxAccessToken){playlistQueueSay('Connect Dropbox before starting the playlist queue.');return}
+ const all=tracks.filter(t=>t.type==='youtube'&&t.youtubeId&&(t.sourcePlaylists||[]).includes(playlistId));
+ if(!all.length){playlistQueueSay('No songs are linked to this playlist yet. Re-import the playlist above; existing songs will not be duplicated.');return}
+ playlistQueueOfflineSkipped=all.filter(t=>!!t.file).length;
+ playlistConvertQueue=all.filter(t=>!t.file);
+ playlistQueuePos=0;
+ if(!playlistConvertQueue.length){playlistQueueRunning=false;playlistQueuePaused=false;playlistQueueSay('Everything in this playlist is already available offline. '+playlistQueueOfflineSkipped+' song(s) skipped.');return}
+ playlistQueueRunning=true;playlistQueuePaused=false;
+ playlistQueueSay('Queued '+playlistConvertQueue.length+' song(s); skipped '+playlistQueueOfflineSkipped+' already-offline song(s). Starting…');
+ openPlaylistQueueCurrent();
+}
+function pausePlaylistQueue(){
+ if(!playlistQueueRunning)return;
+ playlistQueueRunning=false;playlistQueuePaused=true;
+ playlistQueueSay('Queue paused. The current song may still finish and save; My Radio will wait before opening the next one. Tap Resume queue to continue.');
+}
+function skipPlaylistQueue(){
+ if(!(playlistQueueRunning||playlistQueuePaused)||veviozSaving)return;
+ playlistQueuePos++;playlistQueueRunning=true;playlistQueuePaused=false;openPlaylistQueueCurrent();
+}
+function stopPlaylistQueue(){
+ playlistQueueRunning=false;playlistQueuePaused=false;playlistConvertQueue=[];playlistQueuePos=0;
+ playlistQueueSay('Queue stopped. Songs already saved to Dropbox remain in your library.');
+}
+function playlistQueueTrackSaved(key){
+ if(!(playlistQueueRunning||playlistQueuePaused))return;
+ const queued=playlistConvertQueue[playlistQueuePos];
+ if(!queued||queued.key!==key)return;
+ playlistQueuePos++;
+ if(playlistQueuePaused){playlistQueueSay('Current song saved. Queue paused. Tap Resume queue to continue.');return}
+ setTimeout(openPlaylistQueueCurrent,900);
+}
 let veviozCurrentUrl='',veviozDownloadUrl='',veviozCurrentTrack=null,veviozSaving=false;
 function veviozSafeFilename(track){const stem=[track?.artist,track?.name||('YouTube-'+(track?.youtubeId||'audio'))].filter(Boolean).join(' - ').replace(/[\\\/:*?"<>|\u0000-\u001f]/g,' ').replace(/\s+/g,' ').trim().slice(0,170)||'Converted audio';return stem.toLowerCase().endsWith('.mp3')?stem:stem+'.mp3'}
 async function veviozTransferToDropbox(url){
