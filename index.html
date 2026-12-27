@@ -163,15 +163,14 @@ async function veviozTransferToDropbox(url){
   $('converterStatus').textContent='MP3 received ('+(blob.size/1024/1024).toFixed(1)+' MB). Uploading directly to Dropbox…';
   say('Uploading '+veviozSafeFilename(veviozCurrentTrack)+' to Dropbox…');
   const filename=veviozSafeFilename(veviozCurrentTrack);
-  let uploadResponse;
+  let uploaded;
   try{
-   uploadResponse=await dbxApi('https://content.dropboxapi.com/2/files/upload',{method:'POST',headers:{'Content-Type':'application/octet-stream','Dropbox-API-Arg':JSON.stringify({path:'/'+filename,mode:'add',autorename:true,mute:true,strict_conflict:false})},body:blob});
+   uploaded=await dbxUploadBlob('/'+filename,blob);
   }catch(e){
    const msg=String(e?.message||e);
-   if(/403|missing_scope|insufficient_scope|files\.content\.write/i.test(msg))throw new Error('Dropbox upload permission is missing. In your Dropbox developer app, enable files.content.write, save it, then tap Connect Dropbox again in My Radio to grant the new permission.');
+   if(/403|missing_scope|insufficient_scope|files\.content\.write/i.test(msg))throw new Error('Dropbox upload permission is missing. In your Dropbox developer app, enable files.content.write, save it, then tap Reconnect Dropbox in My Radio.');
    throw e;
   }
-  const uploaded=await uploadResponse.json();
   const updated={...veviozCurrentTrack,file:blob,offlineName:uploaded.name||filename,dropboxPath:uploaded.path_lower||uploaded.path_display||('/'+filename),offlineSize:blob.size};
   await new Promise((resolve,reject)=>{const req=tx('readwrite').put(updated,veviozCurrentTrack.key);req.onsuccess=resolve;req.onerror=()=>reject(req.error||new Error('Could not save the offline copy on this device.'))});
   veviozCurrentTrack=updated;veviozDownloadUrl='';$('converterDownload').textContent='Saved to Dropbox ✓';$('converterDownload').disabled=true;
@@ -240,6 +239,24 @@ function dbxStatus(message){$('dropboxStatus').textContent=message}
 function dbxSaveTokens(data){dbxAccessToken=data.access_token||dbxAccessToken;if(data.refresh_token)dbxRefreshToken=data.refresh_token;dbxTokenExpiry=Date.now()+(Number(data.expires_in||14400)*1000)-60000;localStorage.setItem('myRadioDropboxAccess',dbxAccessToken);if(dbxRefreshToken)localStorage.setItem('myRadioDropboxRefresh',dbxRefreshToken);localStorage.setItem('myRadioDropboxExpiry',String(dbxTokenExpiry))}
 async function dbxRefreshAccess(){if(!dbxRefreshToken)throw new Error('Dropbox session expired. Connect again.');const body=new URLSearchParams({grant_type:'refresh_token',refresh_token:dbxRefreshToken,client_id:dbxAppKey});const r=await fetch('https://api.dropboxapi.com/oauth2/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body});const data=await r.json();if(!r.ok)throw new Error(data.error_description||data.error||'Could not refresh Dropbox login.');dbxSaveTokens(data)}
 async function dbxApi(url,options={}){if(!dbxAccessToken)throw new Error('Connect Dropbox first.');if(dbxTokenExpiry&&Date.now()>=dbxTokenExpiry)await dbxRefreshAccess();const send=()=>fetch(url,{...options,headers:{...(options.headers||{}),Authorization:'Bearer '+dbxAccessToken}});let r=await send();if(r.status===401&&dbxRefreshToken){await dbxRefreshAccess();r=await send()}if(!r.ok){let msg='Dropbox request failed ('+r.status+').';try{const e=await r.json();msg=e.error_summary||e.error?.['.tag']||msg}catch{}throw new Error(msg)}return r}
+async function dbxUploadBlob(path,blob){
+ if(!dbxAccessToken)throw new Error('Connect Dropbox first.');
+ if(dbxTokenExpiry&&Date.now()>=dbxTokenExpiry)await dbxRefreshAccess();
+ const send=()=>{
+  const url=new URL('https://content.dropboxapi.com/2/files/upload');
+  url.searchParams.set('arg',JSON.stringify({path,mode:'add',autorename:true,mute:true,strict_conflict:false}));
+  url.searchParams.set('authorization','Bearer '+dbxAccessToken);
+  url.searchParams.set('reject_cors_preflight','true');
+  return fetch(url.href,{method:'POST',mode:'cors',credentials:'omit',referrerPolicy:'no-referrer',headers:{'Content-Type':'text/plain; charset=dropbox-cors-hack'},body:blob});
+ };
+ let response;
+ try{response=await send()}catch(e){throw new Error('Browser could not reach Dropbox upload endpoint: '+(e?.message||String(e))+'. This may be a network or CORS issue.')}
+ if(response.status===401&&dbxRefreshToken){await dbxRefreshAccess();try{response=await send()}catch(e){throw new Error('Dropbox retry failed at network level: '+(e?.message||String(e)))}}
+ if(!response.ok){let detail='HTTP '+response.status;try{const data=await response.json();detail=data.error_summary||data.error?.['.tag']||detail}catch{}throw new Error('Dropbox rejected the upload: '+detail)}
+ let metadata;try{metadata=await response.json()}catch{throw new Error('Dropbox accepted the request but returned an unreadable response.')}
+ if(!metadata||!metadata.name)throw new Error('Dropbox upload response did not contain file metadata.');
+ return metadata;
+}
 function dbxRandomVerifier(){const bytes=crypto.getRandomValues(new Uint8Array(64));const chars='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~';return Array.from(bytes,b=>chars[b%chars.length]).join('')}
 async function dbxConnect(){dbxAppKey=$('dropboxAppKey').value.trim();if(!dbxAppKey){dbxStatus('Enter your Dropbox app key first.');return}localStorage.setItem('myRadioDropboxAppKey',dbxAppKey);const verifier=dbxRandomVerifier();const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(verifier));const challenge=btoa(String.fromCharCode(...new Uint8Array(digest))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');const state=Array.from(crypto.getRandomValues(new Uint8Array(24)),b=>b.toString(16).padStart(2,'0')).join('');sessionStorage.setItem('myRadioDropboxVerifier',verifier);sessionStorage.setItem('myRadioDropboxState',state);const u=new URL('https://www.dropbox.com/oauth2/authorize');u.searchParams.set('client_id',dbxAppKey);u.searchParams.set('response_type','code');u.searchParams.set('redirect_uri',DBX_REDIRECT_URI);u.searchParams.set('code_challenge',challenge);u.searchParams.set('code_challenge_method','S256');u.searchParams.set('token_access_type','offline');u.searchParams.set('scope','files.metadata.read files.content.read files.content.write');u.searchParams.set('state',state);location.href=u.toString()}
 async function dbxHandleCallback(){const q=new URLSearchParams(location.search);const code=q.get('code');if(!code&&!q.has('error'))return;history.replaceState({},document.title,location.pathname);if(q.has('error')){dbxStatus('Dropbox authorisation was cancelled or denied.');return}const state=q.get('state'),savedState=sessionStorage.getItem('myRadioDropboxState'),verifier=sessionStorage.getItem('myRadioDropboxVerifier');sessionStorage.removeItem('myRadioDropboxState');sessionStorage.removeItem('myRadioDropboxVerifier');if(!state||state!==savedState||!verifier){dbxStatus('Dropbox sign-in could not be verified. Please connect again.');return}try{const body=new URLSearchParams({code,grant_type:'authorization_code',client_id:dbxAppKey,redirect_uri:DBX_REDIRECT_URI,code_verifier:verifier});const r=await fetch('https://api.dropboxapi.com/oauth2/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body});const data=await r.json();if(!r.ok)throw new Error(data.error_description||data.error||'Token exchange failed.');dbxSaveTokens(data);dbxStatus('Dropbox connected. Checking your catalogue for matching offline audio…');await dbxLoadFolder('');await dbxAutoSyncCatalogue(true)}catch(e){dbxStatus('Dropbox connection failed: '+e.message)}}
