@@ -53,17 +53,11 @@ export default {
         await env.RADIO_KV.put("google_refresh_token", tokens.refresh_token);
         const session = randomToken();
         await env.RADIO_KV.put("session:" + session, "1", { expirationTtl: 60 * 60 * 24 * 30 });
-        return new Response(null, {
-          status: 302,
-          headers: {
-            location: APP_URL + "?youtube=connected",
-            "set-cookie": "mr_session=" + session + "; HttpOnly; Secure; SameSite=None; Path=/; Max-Age=2592000"
-          }
-        });
+        return Response.redirect(APP_URL + "?youtube=connected#session=" + session, 302);
       }
 
       if (url.pathname.startsWith("/api/")) {
-        const session = getCookie(request, "mr_session");
+        const session = (request.headers.get("authorization") || "").replace(/^Bearer\s+/i, "");
         if (!session || !(await env.RADIO_KV.get("session:" + session))) {
           return cors(json({ error: "Please connect YouTube first." }, 401), request);
         }
@@ -205,7 +199,7 @@ function cors(response, request) {
     response.headers.set("access-control-allow-origin", APP_ORIGIN);
     response.headers.set("access-control-allow-credentials", "true");
     response.headers.set("access-control-allow-methods", "GET,POST,OPTIONS");
-    response.headers.set("access-control-allow-headers", "Content-Type");
+    response.headers.set("access-control-allow-headers", "Content-Type, Authorization");
     response.headers.append("vary", "Origin");
   }
   return response;
