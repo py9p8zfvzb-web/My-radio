@@ -228,8 +228,9 @@ $('converterCopyLink').onclick=async()=>{
  }
 };
 $('converterOpenTab').onclick=()=>{
- const tab=window.open('https://ytmp3s.sc/','_blank','noopener,noreferrer');
+ const tab=window.open('https://ytmp3s.sc/','_blank');
  if(!tab)$('converterStatus').textContent='Your browser blocked the new tab. Allow pop-ups for My Radio, then tap Open YTMP3 again.';
+ else try{tab.opener=null}catch{}
 };
 $('converterChooseFile').onclick=()=>{
  if(!ytmp3CurrentTrack){$('converterStatus').textContent='Choose a song first.';return}
