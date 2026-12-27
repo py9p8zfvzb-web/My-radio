@@ -1,0 +1,11 @@
+{
+  "id": "/My-radio/",
+  "name": "My Radio",
+  "short_name": "My Radio",
+  "description": "Your personal offline and online music radio.",
+  "start_url": "/My-radio/",
+  "scope": "/My-radio/",
+  "display": "standalone",
+  "background_color": "#101522",
+  "theme_color": "#101522"
+}
