@@ -44,7 +44,38 @@ function classify(name,artist='',genre=''){const out=[],add=(...x)=>x.forEach(v=
 function cleanTitle(title){return title.replace(/\s*\(official.*?\)|\s*\[official.*?\]/ig,'').trim()}
 function splitArtistTitle(raw){const s=cleanTitle(String(raw||''));const m=s.match(/^(.+?)\s[-–—]\s(.+)$/);return m?{artist:m[1].trim(),title:m[2].trim()}:{artist:'',title:s}}
 function importOne(id,title){if(tracks.some(t=>t.youtubeId===id))return false;const parsed=splitArtistTitle(title||id),c=classify(parsed.title,parsed.artist);saveTrack({type:'youtube',name:parsed.title,artist:parsed.artist,url:'https://www.youtube.com/watch?v='+id,youtubeId:id,moods:c.moods,needsReview:c.needsReview});return true}
-async function importPlaylist(){const key=$('apiKey').value.trim(),url=$('playlistUrl').value.trim(),pid=playlistId(url);if(!key){importSay('Add your YouTube Data API key first.');return}if(!pid){importSay('That does not look like a YouTube playlist URL.');return}$('importPlaylist').disabled=true;localStorage.setItem('myRadioApiKey',key);let token='',added=0,seen=0;const importedIds=new Set();try{do{const u=new URL('https://www.googleapis.com/youtube/v3/playlistItems');u.searchParams.set('part','snippet,contentDetails');u.searchParams.set('maxResults','50');u.searchParams.set('playlistId',pid);u.searchParams.set('key',key);if(token)u.searchParams.set('pageToken',token);const res=await fetch(u);const data=await res.json();if(!res.ok)throw new Error(data.error?.message||'YouTube API request failed');for(const item of data.items||[]){const id=item.contentDetails?.videoId||item.snippet?.resourceId?.videoId;if(!id)continue;seen++;if(!tracks.some(t=>t.youtubeId===id)&&!importedIds.has(id)){importedIds.add(id);const title=item.snippet?.title||id;const parsed=splitArtistTitle(title);const c=classify(parsed.title,parsed.artist);saveTrack({type:'youtube',name:parsed.title,artist:parsed.artist,url:'https://www.youtube.com/watch?v='+id,youtubeId:id,moods:c.moods,needsReview:c.needsReview});added++}}token=data.nextPageToken||'';importSay('Read '+seen+' playlist entries… added '+added+'.');}while(token);$('playlistUrl').value='';importSay('Finished. Read '+seen+' entries; added '+added+' new songs. Checking Dropbox for matching offline audio…');await dbxAutoSyncCatalogue(true);}catch(e){importSay('Import stopped: '+e.message+'. Check the API key, quota and playlist visibility.')}finally{$('importPlaylist').disabled=false;load()}}
+async function importPlaylist(){
+ const key=$('apiKey').value.trim(),url=$('playlistUrl').value.trim(),pid=playlistId(url);
+ if(!key){importSay('Add your YouTube Data API key first.');return}
+ if(!pid){importSay('That does not look like a YouTube playlist URL.');return}
+ $('importPlaylist').disabled=true;localStorage.setItem('myRadioApiKey',key);
+ let token='',added=0,linked=0,seen=0,playlistName='Playlist '+pid.slice(0,9);
+ try{
+  try{const mu=new URL('https://www.googleapis.com/youtube/v3/playlists');mu.searchParams.set('part','snippet');mu.searchParams.set('id',pid);mu.searchParams.set('key',key);const mr=await fetch(mu);const md=await mr.json();if(mr.ok&&md.items?.[0]?.snippet?.title)playlistName=md.items[0].snippet.title}catch{}
+  const incoming=new Map();
+  do{
+   const u=new URL('https://www.googleapis.com/youtube/v3/playlistItems');u.searchParams.set('part','snippet,contentDetails');u.searchParams.set('maxResults','50');u.searchParams.set('playlistId',pid);u.searchParams.set('key',key);if(token)u.searchParams.set('pageToken',token);
+   const res=await fetch(u),data=await res.json();if(!res.ok)throw new Error(data.error?.message||'YouTube API request failed');
+   for(const item of data.items||[]){const id=item.contentDetails?.videoId||item.snippet?.resourceId?.videoId;if(!id)continue;seen++;incoming.set(id,item.snippet?.title||id)}
+   token=data.nextPageToken||'';importSay('Reading "'+playlistName+'": '+seen+' playlist entries…');
+  }while(token);
+  const store=tx('readwrite');
+  const txDone=new Promise((resolve,reject)=>{store.transaction.oncomplete=resolve;store.transaction.onerror=()=>reject(store.transaction.error||new Error('Could not save playlist entries.'));store.transaction.onabort=()=>reject(store.transaction.error||new Error('Playlist import was cancelled.'))});
+  for(const [id,rawTitle] of incoming){
+   const existing=tracks.find(t=>t.youtubeId===id);
+   if(existing){
+    const sourcePlaylists=[...(existing.sourcePlaylists||[])],sourcePlaylistNames={...(existing.sourcePlaylistNames||{})};
+    const changed=!sourcePlaylists.includes(pid)||sourcePlaylistNames[pid]!==playlistName;
+    if(changed){if(!sourcePlaylists.includes(pid))sourcePlaylists.push(pid);sourcePlaylistNames[pid]=playlistName;const saved={...existing,sourcePlaylists,sourcePlaylistNames};delete saved.key;store.put(saved,existing.key);linked++}
+   }else{
+    const parsed=splitArtistTitle(rawTitle),c=classify(parsed.title,parsed.artist);
+    store.add({type:'youtube',name:parsed.title,artist:parsed.artist,url:'https://www.youtube.com/watch?v='+id,youtubeId:id,moods:c.moods,needsReview:c.needsReview,sourcePlaylists:[pid],sourcePlaylistNames:{[pid]:playlistName}});added++;
+   }
+  }
+  await txDone;$('playlistUrl').value='';importSay('Finished "'+playlistName+'": read '+seen+' entries, added '+added+' new songs and linked '+linked+' existing songs. Checking Dropbox for offline copies…');load();renderPlaylistQueueOptions();await dbxAutoSyncCatalogue(true);
+ }catch(e){importSay('Import stopped: '+e.message+'. Check the API key, quota and playlist visibility.')}
+ finally{$('importPlaylist').disabled=false;load()}
+}
 function exportCatalogue(){const items=tracks.filter(t=>t.type==='youtube'&&t.youtubeId).map(t=>({type:'youtube',name:t.name,artist:t.artist||'',genre:t.genre||'',url:t.url||('https://www.youtube.com/watch?v='+t.youtubeId),youtubeId:t.youtubeId,moods:Array.isArray(t.moods)?t.moods:[],needsReview:!!t.needsReview}));const backup={format:'my-radio-catalogue',version:1,exportedAt:new Date().toISOString(),count:items.length,tracks:items};const blob=new Blob([JSON.stringify(backup,null,2)],{type:'application/json'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download='my-radio-youtube-catalogue-'+new Date().toISOString().slice(0,10)+'.json';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1500);$('catalogueStatus').textContent='Exported '+items.length+' YouTube entries. Audio files and API keys were not included.'}
 async function restoreCatalogue(file){if(!file)return;try{const backup=JSON.parse(await file.text());if(backup.format!=='my-radio-catalogue'||!Array.isArray(backup.tracks))throw new Error('This is not a My Radio catalogue backup.');const existing=new Set(tracks.filter(t=>t.youtubeId).map(t=>t.youtubeId));const incoming=[];for(const item of backup.tracks){const id=String(item.youtubeId||'');if(!/^[A-Za-z0-9_-]{11}$/.test(id)||existing.has(id))continue;existing.add(id);incoming.push({type:'youtube',name:String(item.name||id),artist:String(item.artist||''),genre:String(item.genre||''),url:'https://www.youtube.com/watch?v='+id,youtubeId:id,moods:Array.isArray(item.moods)?item.moods.filter(x=>TAGS.includes(x)):[],needsReview:!!item.needsReview})}if(!incoming.length){$('catalogueStatus').textContent='No new entries to restore. Existing songs were left unchanged.';return}const store=tx('readwrite');incoming.forEach(item=>store.add(item));store.transaction.oncomplete=()=>{$('catalogueStatus').textContent='Restored '+incoming.length+' new YouTube entries. Existing songs and uploaded audio were kept.';load()};store.transaction.onerror=()=>{$('catalogueStatus').textContent='Restore failed. Existing records were not deliberately deleted.'}}catch(e){$('catalogueStatus').textContent='Could not restore backup: '+e.message}}
 // Read common MP3 ID3 metadata locally; otherwise use the filename.
