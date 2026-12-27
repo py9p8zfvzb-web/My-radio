@@ -131,7 +131,7 @@ async function checkYouTube(env) {
     if (!env.YOUTUBE_PLAYLIST_ID) throw new Error("Set YOUTUBE_PLAYLIST_ID before enabling playlist checks.");
     await collectPlaylist(env, accessToken, env.YOUTUBE_PLAYLIST_ID);
   }
-  await env.RADIO_KV.put("last_check", JSON.stringify({ at: Date.now(), hour }));
+  await env.RADIO_KV.put("last_check", JSON.stringify({ at: Date.now(), timezone: TZ }));
 }
 
 async function collectLikedVideos(env, accessToken) {
